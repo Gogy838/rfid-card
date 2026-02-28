@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RFID Top‑Up · kawacukennedy</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+  <style>
+    body { background: #f4f7fb; }
+    .card-current { background: linear-gradient(145deg, #ffffff, #f0f3f8); border: none; }
+    .status-badge { font-size: 0.8rem; vertical-align: middle; }
+    .history-item { background: #fff; border-radius: 12px; padding: 0.75rem; margin-bottom: 0.5rem; box-shadow: 0 2px 6px rgba(0,0,0,0.02); }
+  </style>
+</head>
+<body>
+  <div class="container py-4">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+      <h2><i class="bi bi-credit-card2-front me-2"></i>RFID Top‑Up</h2>
+      <div>
+        <span class="badge bg-secondary" id="wsStatus">
+          <i class="bi bi-wifi-off"></i> Connecting...
+        </span>
+        <span class="badge bg-secondary ms-2" id="mqttStatus">
+          <i class="bi bi-hdd-stack"></i> MQTT ?
+        </span>
+      </div>
+    </div>
+
+    <div class="row g-4">
+      <div class="col-lg-5">
+        <div class="card card-current shadow-sm rounded-4 p-4">
+          <h5 class="fw-light mb-3"><i class="bi bi-upc-scan me-2"></i>Detected Card</h5>
+          <div class="d-flex align-items-center mb-3">
+            <div class="bg-primary bg-opacity-10 p-3 rounded-3 me-3">
+              <i class="bi bi-credit-card text-primary" style="font-size: 2rem;"></i>
+            </div>
+            <div>
+              <div class="text-muted small">UID</div>
+              <div class="fw-bold font-monospace" id="currentUid">---</div>
+              <div class="text-muted small mt-1">Balance</div>
+              <div class="h4 fw-bold text-success" id="currentBalance">---</div>
+            </div>
+          </div>
+
+          <hr class="my-3">
+
+          <h5 class="fw-light mb-3"><i class="bi bi-arrow-up-circle me-2"></i>New Top‑Up</h5>
+          <div class="mb-3">
+            <label class="form-label small">Card UID</label>
+            <input type="text" class="form-control" id="topupUid" placeholder="e.g. A1B2C3D4">
+          </div>
+          <div class="mb-3">
+            <label class="form-label small">Amount (RWF)</label>
+            <input type="number" class="form-control" id="topupAmount" placeholder="500">
+          </div>
+          <button class="btn btn-primary w-100 py-2" onclick="sendTopup()">
+            <i class="bi bi-send me-2"></i>Send Top‑Up
+          </button>
+
+          <div class="mt-3 d-flex justify-content-between small">
+            <span class="text-muted">Recent cards:</span>
+            <span id="recentCardsList" class="text-end"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-lg-7">
+        <div class="card shadow-sm rounded-4 p-4">
+          <div class="d-flex align-items-center mb-3">
+            <i class="bi bi-clock-history me-2 fs-4"></i>
+            <h5 class="fw-light mb-0">Last Top‑Ups</h5>
+          </div>
+          <div id="historyContainer">
+            <div class="text-muted text-center py-5">Waiting for transactions…</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const ws = new WebSocket('ws://' + window.location.host);
+    const wsStatus = document.getElementById('wsStatus');
+    const mqttStatus = document.getElementById('mqttStatus');
+
+    ws.onopen = () => {
+      wsStatus.innerHTML = '<i class="bi bi-wifi"></i> WebSocket connected';
+      wsStatus.className = 'badge bg-success';
+    };
+    ws.onclose = () => {
+      wsStatus.innerHTML = '<i class="bi bi-wifi-off"></i> WebSocket disconnected';
+      wsStatus.className = 'badge bg-danger';
+    };
+
+    const currentUidSpan = document.getElementById('currentUid');
+    const currentBalanceSpan = document.getElementById('currentBalance');
+    const historyContainer = document.getElementById('historyContainer');
+    const topupUid = document.getElementById('topupUid');
+    const recentCardsList = document.getElementById('recentCardsList');
+
+    let recentUIDs = JSON.parse(localStorage.getItem('recentUIDs') || '[]');
+    function updateRecentUIDs(uid) {
+      if (!uid || uid === '---') return;
+      recentUIDs = [uid, ...recentUIDs.filter(u => u !== uid)].slice(0, 5);
+      localStorage.setItem('recentUIDs', JSON.stringify(recentUIDs));
+      renderRecentUIDs();
+    }
+    function renderRecentUIDs() {
+      if (recentUIDs.length === 0) {
+        recentCardsList.innerHTML = '<span class="text-muted">none</span>';
+        return;
+      }
+      recentCardsList.innerHTML = recentUIDs.map(uid =>
+        `<a href="#" class="text-decoration-none me-2" onclick="fillUid('${uid}')">${uid}</a>`
+      ).join('');
+    }
+    window.fillUid = (uid) => {
+      topupUid.value = uid;
+    };
+    renderRecentUIDs();
+
+    ws.onmessage = (event) => {
+      const data = JSON.parse(event.data);
+
+      if (data.type === 'history') {
+        renderHistory(data.data);
+        return;
+      }
+
+      const topic = data.topic;
+      const payload = data.payload;
+
+      if (topic.includes('/card/status')) {
+        currentUidSpan.innerText = payload.uid;
+        currentBalanceSpan.innerText = payload.balance;
+        updateRecentUIDs(payload.uid);
+        mqttStatus.innerHTML = '<i class="bi bi-hdd-stack"></i> MQTT OK';
+        mqttStatus.className = 'badge bg-success ms-2';
+      } else if (topic.includes('/card/balance')) {
+        currentBalanceSpan.innerText = payload.new_balance;
+      }
+    };
+
+    function renderHistory(history) {
+      if (!history || history.length === 0) {
+        historyContainer.innerHTML = '<div class="text-muted text-center py-5">No top‑ups yet.</div>';
+        return;
+      }
+      let html = '';
+      history.forEach(t => {
+        const date = new Date(t.timestamp).toLocaleTimeString();
+        html += `
+          <div class="history-item d-flex justify-content-between align-items-center">
+            <div>
+              <span class="fw-bold font-monospace">${t.uid}</span>
+              <div class="text-muted small">${date}</div>
+            </div>
+            <div class="text-end">
+              <span class="badge bg-success bg-opacity-10 text-success px-3 py-2">+${t.amount}</span>
+              <div class="small text-muted mt-1">balance ${t.newBalance}</div>
+            </div>
+          </div>
+        `;
+      });
+      historyContainer.innerHTML = html;
+    }
+
+    async function sendTopup() {
+      const uid = document.getElementById('topupUid').value.trim();
+      const amount = document.getElementById('topupAmount').value;
+      if (!uid || !amount || amount <= 0) {
+        alert('Please enter a valid UID and positive amount');
+        return;
+      }
+
+      const res = await fetch('/topup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid, amount: parseInt(amount) })
+      });
+      if (res.ok) {
+        alert('Top‑up command sent');
+        document.getElementById('topupAmount').value = '';
+      } else {
+        alert('Error sending top‑up');
+      }
+    }
+
+    fetch('/history').then(res => res.json()).then(renderHistory);
+  </script>
+</body>
+</html>
